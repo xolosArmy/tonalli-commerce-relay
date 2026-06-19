@@ -2,7 +2,13 @@
 
 import { useMemo, useState } from "react";
 
-import { createTonalliWalletConnector } from "./walletconnect-tonalli-connector";
+import {
+  createTonalliWalletConnector,
+  describeWalletConnectError,
+  WalletConnectSigningError,
+  type WalletConnectRpcDebug,
+  type WalletConnectRpcError,
+} from "./walletconnect-tonalli-connector";
 
 interface TonalliAuthChallenge {
   domain: string;
@@ -40,9 +46,19 @@ type AuthStatus =
   | "failed";
 
 const defaultAddress = "ecash:qzdq0q65fwnt94rlcph5kllj0xcry6e0v58zrgp7a3";
+const initialRpcDebug: WalletConnectRpcDebug = {
+  lastRpcMethod: null,
+  lastRpcParamsSummary: null,
+  lastRpcError: null,
+};
 
 export function TonalliWalletConnectAuth() {
-  const connector = useMemo(() => createTonalliWalletConnector(), []);
+  const [rpcDebug, setRpcDebug] =
+    useState<WalletConnectRpcDebug>(initialRpcDebug);
+  const connector = useMemo(
+    () => createTonalliWalletConnector({ onDebugUpdate: setRpcDebug }),
+    [],
+  );
   const [address, setAddress] = useState(defaultAddress);
   const [alias, setAlias] = useState("");
   const [challengeResponse, setChallengeResponse] =
@@ -50,6 +66,8 @@ export function TonalliWalletConnectAuth() {
   const [signature, setSignature] = useState("");
   const [verifyResult, setVerifyResult] = useState<VerifyResponse | null>(null);
   const [error, setError] = useState("");
+  const [signingError, setSigningError] =
+    useState<WalletConnectRpcError | null>(null);
   const [loadingStep, setLoadingStep] = useState<Step | null>(null);
   const [status, setStatus] = useState<AuthStatus>("disconnected");
 
@@ -103,6 +121,7 @@ export function TonalliWalletConnectAuth() {
 
   async function signChallenge() {
     setError("");
+    setSigningError(null);
     setSignature("");
     setVerifyResult(null);
 
@@ -120,8 +139,20 @@ export function TonalliWalletConnectAuth() {
         message: challengeResponse.message,
       });
       setSignature(nextSignature);
+      setStatus("connected");
     } catch (caught) {
-      setError(errorMessage(caught));
+      setStatus("failed");
+      const details =
+        caught instanceof WalletConnectSigningError
+          ? {
+              message: caught.message,
+              ...(caught.code === undefined ? {} : { code: caught.code }),
+              ...(caught.data === undefined ? {} : { data: caught.data }),
+              serialized: caught.serialized,
+            }
+          : describeWalletConnectError(caught);
+      setSigningError(details);
+      setError(details.message);
     } finally {
       setLoadingStep(null);
     }
@@ -236,6 +267,52 @@ export function TonalliWalletConnectAuth() {
       </div>
 
       {error.length > 0 ? <p style={styles.error}>{error}</p> : null}
+
+      {signingError === null ? null : (
+        <section style={styles.errorDetails}>
+          <h2 style={styles.outputTitle}>Signing error details</h2>
+          <dl style={styles.definitionList}>
+            <dt>message</dt>
+            <dd>{signingError.message}</dd>
+            <dt>code</dt>
+            <dd>
+              {signingError.code === undefined
+                ? "Not provided"
+                : String(signingError.code)}
+            </dd>
+            <dt>data</dt>
+            <dd>
+              <pre style={styles.inlinePre}>
+                {signingError.data === undefined
+                  ? "Not provided"
+                  : JSON.stringify(signingError.data, null, 2)}
+              </pre>
+            </dd>
+            <dt>serialized error</dt>
+            <dd>
+              <pre style={styles.inlinePre}>{signingError.serialized}</pre>
+            </dd>
+          </dl>
+        </section>
+      )}
+
+      <OutputBlock
+        title="WalletConnect debug"
+        value={JSON.stringify(
+          {
+            connectorMode:
+              process.env.NEXT_PUBLIC_TONALLI_WALLET_CONNECTOR ?? "mock",
+            projectIdPresent:
+              (process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID?.length ?? 0) > 0,
+            status,
+            lastRpcMethod: rpcDebug.lastRpcMethod,
+            lastRpcParamsSummary: rpcDebug.lastRpcParamsSummary,
+            lastRpcError: rpcDebug.lastRpcError,
+          },
+          null,
+          2,
+        )}
+      />
 
       <OutputBlock
         title="Challenge"
@@ -370,6 +447,25 @@ const styles = {
     color: "#8a1f1f",
     margin: 0,
     padding: "0.75rem",
+  },
+  errorDetails: {
+    background: "#fff2f2",
+    border: "1px solid #e49a9a",
+    borderRadius: "6px",
+    display: "grid",
+    gap: "0.5rem",
+    padding: "0.75rem",
+  },
+  definitionList: {
+    display: "grid",
+    gap: "0.35rem",
+    margin: 0,
+  },
+  inlinePre: {
+    margin: 0,
+    overflowX: "auto",
+    whiteSpace: "pre-wrap",
+    wordBreak: "break-word",
   },
   outputSection: {
     display: "grid",
