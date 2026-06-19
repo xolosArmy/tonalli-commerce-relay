@@ -7,15 +7,22 @@ import type {
 import {
   MockTonalliWalletConnector,
   type TonalliWalletConnector,
+  type TonalliWalletConnectorEvents,
+  type TonalliWalletStatus,
 } from "./wallet-adapter";
 
 const TONALLI_CHAIN_ID = "ecash:1";
 const TONALLI_NAMESPACE = "ecash";
 const SIGN_MESSAGE_METHOD = "ecash_signMessage";
+const DEFAULT_PAIRING_URI_TIMEOUT_MS = 15_000;
+const PAIRING_URI_TIMEOUT_MESSAGE =
+  "WalletConnect pairing URI was not emitted. Check connector configuration.";
 
 export interface WalletConnectProviderLike {
   session?: unknown;
   connect(opts: ConnectParams): Promise<unknown>;
+  on(event: "display_uri", listener: (uri: string) => void): void;
+  off(event: "display_uri", listener: (uri: string) => void): void;
   request<T = unknown>(
     args: RequestArguments,
     chain?: string,
@@ -26,11 +33,13 @@ export type WalletConnectProviderFactory = (
   opts: UniversalProviderOpts,
 ) => Promise<WalletConnectProviderLike>;
 
-export interface WalletConnectTonalliConnectorOptions {
+export interface WalletConnectTonalliConnectorOptions
+  extends TonalliWalletConnectorEvents {
   projectId?: string;
   relayUrl?: string;
   providerFactory?: WalletConnectProviderFactory;
   onDebugUpdate?: (debug: WalletConnectRpcDebug) => void;
+  pairingUriTimeoutMs?: number;
 }
 
 export interface WalletConnectRpcError {
@@ -66,6 +75,7 @@ export class WalletConnectSigningError extends Error {
 
 export class WalletConnectTonalliConnector implements TonalliWalletConnector {
   private provider: WalletConnectProviderLike | null = null;
+  private pairingUri: string | null = null;
   private debug: WalletConnectRpcDebug = {
     lastRpcMethod: null,
     lastRpcParamsSummary: null,
@@ -75,21 +85,76 @@ export class WalletConnectTonalliConnector implements TonalliWalletConnector {
   constructor(private readonly options: WalletConnectTonalliConnectorOptions) {}
 
   async connect(): Promise<void> {
-    const provider = await this.getProvider();
+    this.updateStatus("connecting");
 
-    if (provider.session !== undefined) {
-      return;
+    try {
+      const provider = await this.getProvider();
+
+      if (provider.session !== undefined) {
+        this.updateStatus("connected");
+        return;
+      }
+
+      this.pairingUri = null;
+      let resolvePairingUri: (() => void) | undefined;
+      const pairingUriPromise = new Promise<void>((resolve) => {
+        resolvePairingUri = resolve;
+      });
+      const onDisplayUri = (uri: string): void => {
+        this.pairingUri = uri;
+        this.options.onPairingUri?.(uri);
+        this.updateStatus("waiting_for_pairing");
+        resolvePairingUri?.();
+      };
+      provider.on("display_uri", onDisplayUri);
+
+      const timeoutMs =
+        this.options.pairingUriTimeoutMs ?? DEFAULT_PAIRING_URI_TIMEOUT_MS;
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timeout = setTimeout(() => {
+          reject(new Error(PAIRING_URI_TIMEOUT_MESSAGE));
+        }, timeoutMs);
+      });
+
+      try {
+        const connectPromise = provider.connect({
+          namespaces: {
+            [TONALLI_NAMESPACE]: {
+              chains: [TONALLI_CHAIN_ID],
+              methods: [SIGN_MESSAGE_METHOD],
+              events: [],
+            },
+          },
+        });
+        const connectFailurePromise = connectPromise.then(
+          () => new Promise<never>(() => undefined),
+          (caught: unknown) => Promise.reject(caught),
+        );
+
+        await Promise.race([
+          pairingUriPromise,
+          timeoutPromise,
+          connectFailurePromise,
+        ]);
+        await connectPromise;
+        this.updateStatus("connected");
+      } finally {
+        if (timeout !== undefined) {
+          clearTimeout(timeout);
+        }
+        provider.off("display_uri", onDisplayUri);
+      }
+    } catch (caught) {
+      const details = describeWalletConnectError(caught);
+      this.updateDebug({ ...this.debug, lastRpcError: details });
+      this.updateStatus("error");
+      throw caught;
     }
+  }
 
-    await provider.connect({
-      namespaces: {
-        [TONALLI_NAMESPACE]: {
-          chains: [TONALLI_CHAIN_ID],
-          methods: [SIGN_MESSAGE_METHOD],
-          events: [],
-        },
-      },
-    });
+  getPairingUri(): string | null {
+    return this.pairingUri;
   }
 
   async signMessage(input: {
@@ -101,6 +166,7 @@ export class WalletConnectTonalliConnector implements TonalliWalletConnector {
     }
 
     await this.connect();
+    this.updateStatus("signing");
     const provider = await this.getProvider();
     const request: RequestArguments = {
       method: SIGN_MESSAGE_METHOD,
@@ -126,6 +192,7 @@ export class WalletConnectTonalliConnector implements TonalliWalletConnector {
     } catch (caught) {
       const details = describeWalletConnectError(caught);
       this.updateDebug({ ...this.debug, lastRpcError: details });
+      this.updateStatus("error");
       throw new WalletConnectSigningError(details, { cause: caught });
     }
 
@@ -134,10 +201,16 @@ export class WalletConnectTonalliConnector implements TonalliWalletConnector {
         new Error("WalletConnect returned an empty signature"),
       );
       this.updateDebug({ ...this.debug, lastRpcError: details });
+      this.updateStatus("error");
       throw new WalletConnectSigningError(details);
     }
 
+    this.updateStatus("connected");
     return result;
+  }
+
+  private updateStatus(status: TonalliWalletStatus): void {
+    this.options.onStatusChange?.(status);
   }
 
   private updateDebug(debug: WalletConnectRpcDebug): void {
@@ -176,18 +249,31 @@ export class WalletConnectTonalliConnector implements TonalliWalletConnector {
   }
 }
 
-export function createTonalliWalletConnector(options?: {
-  onDebugUpdate?: (debug: WalletConnectRpcDebug) => void;
-}): TonalliWalletConnector {
+export function createTonalliWalletConnector(
+  options?: TonalliWalletConnectorEvents & {
+    onDebugUpdate?: (debug: WalletConnectRpcDebug) => void;
+  },
+): TonalliWalletConnector {
   if (process.env.NEXT_PUBLIC_TONALLI_WALLET_CONNECTOR === "walletconnect") {
     return new WalletConnectTonalliConnector({
       projectId: process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID,
       relayUrl: process.env.NEXT_PUBLIC_TONALLI_WC_RELAY_URL,
       onDebugUpdate: options?.onDebugUpdate,
+      onPairingUri: options?.onPairingUri,
+      onStatusChange: options?.onStatusChange,
     });
   }
 
   return new MockTonalliWalletConnector();
+}
+
+export function previewPairingUri(
+  uri: string | null,
+  length = 40,
+): string | null {
+  return uri !== null && uri.length > length
+    ? `${uri.slice(0, length)}...`
+    : uri;
 }
 
 export function describeWalletConnectError(

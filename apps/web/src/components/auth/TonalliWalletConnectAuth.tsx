@@ -1,14 +1,17 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import QRCode from "qrcode";
 
 import {
   createTonalliWalletConnector,
   describeWalletConnectError,
+  previewPairingUri,
   WalletConnectSigningError,
   type WalletConnectRpcDebug,
   type WalletConnectRpcError,
 } from "./walletconnect-tonalli-connector";
+import type { TonalliWalletStatus } from "./wallet-adapter";
 
 interface TonalliAuthChallenge {
   domain: string;
@@ -36,14 +39,7 @@ interface VerifyResponse {
 }
 
 type Step = "challenge" | "connect" | "sign" | "verify";
-type AuthStatus =
-  | "disconnected"
-  | "connecting"
-  | "connected"
-  | "signing"
-  | "verifying"
-  | "verified"
-  | "failed";
+type AuthStatus = TonalliWalletStatus | "verifying" | "verified";
 
 const defaultAddress = "ecash:qzdq0q65fwnt94rlcph5kllj0xcry6e0v58zrgp7a3";
 const initialRpcDebug: WalletConnectRpcDebug = {
@@ -55,8 +51,21 @@ const initialRpcDebug: WalletConnectRpcDebug = {
 export function TonalliWalletConnectAuth() {
   const [rpcDebug, setRpcDebug] =
     useState<WalletConnectRpcDebug>(initialRpcDebug);
+  const [pairingUri, setPairingUri] = useState<string | null>(null);
+  const [pairingQrDataUrl, setPairingQrDataUrl] = useState<string | null>(null);
+  const [status, setStatus] = useState<AuthStatus>("disconnected");
+  const [walletStatus, setWalletStatus] =
+    useState<TonalliWalletStatus>("disconnected");
   const connector = useMemo(
-    () => createTonalliWalletConnector({ onDebugUpdate: setRpcDebug }),
+    () =>
+      createTonalliWalletConnector({
+        onDebugUpdate: setRpcDebug,
+        onPairingUri: setPairingUri,
+        onStatusChange: (nextStatus) => {
+          setStatus(nextStatus);
+          setWalletStatus(nextStatus);
+        },
+      }),
     [],
   );
   const [address, setAddress] = useState(defaultAddress);
@@ -69,23 +78,66 @@ export function TonalliWalletConnectAuth() {
   const [signingError, setSigningError] =
     useState<WalletConnectRpcError | null>(null);
   const [loadingStep, setLoadingStep] = useState<Step | null>(null);
-  const [status, setStatus] = useState<AuthStatus>("disconnected");
 
   const message = challengeResponse?.message ?? "";
 
+  useEffect(() => {
+    let cancelled = false;
+
+    if (pairingUri === null) {
+      setPairingQrDataUrl(null);
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    void QRCode.toDataURL(pairingUri, { margin: 2, width: 280 })
+      .then((dataUrl) => {
+        if (!cancelled) {
+          setPairingQrDataUrl(dataUrl);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setPairingQrDataUrl(null);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [pairingUri]);
+
   async function connectWallet() {
     setError("");
+    setPairingUri(null);
+    setPairingQrDataUrl(null);
     setLoadingStep("connect");
     setStatus("connecting");
+    setWalletStatus("connecting");
 
     try {
       await connector.connect();
       setStatus("connected");
+      setWalletStatus("connected");
     } catch (caught) {
-      setStatus("failed");
+      setStatus("error");
+      setWalletStatus("error");
       setError(errorMessage(caught));
     } finally {
       setLoadingStep(null);
+    }
+  }
+
+  async function copyPairingUri() {
+    if (pairingUri === null) {
+      return;
+    }
+
+    try {
+      await navigator.clipboard.writeText(pairingUri);
+    } catch (caught) {
+      setError(errorMessage(caught));
     }
   }
 
@@ -132,6 +184,7 @@ export function TonalliWalletConnectAuth() {
 
     setLoadingStep("sign");
     setStatus("signing");
+    setWalletStatus("signing");
 
     try {
       const nextSignature = await connector.signMessage({
@@ -140,8 +193,10 @@ export function TonalliWalletConnectAuth() {
       });
       setSignature(nextSignature);
       setStatus("connected");
+      setWalletStatus("connected");
     } catch (caught) {
-      setStatus("failed");
+      setStatus("error");
+      setWalletStatus("error");
       const details =
         caught instanceof WalletConnectSigningError
           ? {
@@ -193,7 +248,7 @@ export function TonalliWalletConnectAuth() {
       setVerifyResult(body);
 
       if (!response.ok) {
-        setStatus("failed");
+        setStatus("error");
         setError(body.reason ?? "Signature verification failed");
       } else if (body.authenticated === true || body.valid) {
         setStatus("verified");
@@ -268,6 +323,31 @@ export function TonalliWalletConnectAuth() {
 
       {error.length > 0 ? <p style={styles.error}>{error}</p> : null}
 
+      {pairingUri === null ? null : (
+        <section style={styles.pairingSection}>
+          <h2 style={styles.outputTitle}>WalletConnect pairing</h2>
+          {pairingQrDataUrl === null ? null : (
+            <img
+              src={pairingQrDataUrl}
+              alt="WalletConnect QR"
+              width={280}
+              height={280}
+              style={styles.qrImage}
+            />
+          )}
+          <textarea
+            readOnly
+            value={pairingUri}
+            aria-label="WalletConnect pairing URI"
+            rows={4}
+            style={styles.pairingUri}
+          />
+          <button type="button" onClick={copyPairingUri} style={styles.button}>
+            Copy URI
+          </button>
+        </section>
+      )}
+
       {signingError === null ? null : (
         <section style={styles.errorDetails}>
           <h2 style={styles.outputTitle}>Signing error details</h2>
@@ -304,7 +384,9 @@ export function TonalliWalletConnectAuth() {
               process.env.NEXT_PUBLIC_TONALLI_WALLET_CONNECTOR ?? "mock",
             projectIdPresent:
               (process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID?.length ?? 0) > 0,
-            status,
+            pairingUriPresent: pairingUri !== null,
+            pairingUriPreview: previewPairingUri(pairingUri),
+            status: walletStatus,
             lastRpcMethod: rpcDebug.lastRpcMethod,
             lastRpcParamsSummary: rpcDebug.lastRpcParamsSummary,
             lastRpcError: rpcDebug.lastRpcError,
@@ -447,6 +529,28 @@ const styles = {
     color: "#8a1f1f",
     margin: 0,
     padding: "0.75rem",
+  },
+  pairingSection: {
+    alignItems: "start",
+    border: "1px solid #b8c0cc",
+    borderRadius: "6px",
+    display: "grid",
+    gap: "0.75rem",
+    maxWidth: "48rem",
+    padding: "0.85rem",
+  },
+  pairingUri: {
+    boxSizing: "border-box",
+    fontFamily: "monospace",
+    overflowWrap: "anywhere",
+    padding: "0.65rem",
+    resize: "vertical",
+    width: "100%",
+  },
+  qrImage: {
+    background: "#ffffff",
+    height: "auto",
+    maxWidth: "100%",
   },
   errorDetails: {
     background: "#fff2f2",

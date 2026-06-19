@@ -3,14 +3,48 @@ import type { ConnectParams, RequestArguments } from "@walletconnect/universal-p
 
 import {
   createTonalliWalletConnector,
+  previewPairingUri,
   WalletConnectTonalliConnector,
   type WalletConnectProviderLike,
   type WalletConnectRpcDebug,
 } from "./walletconnect-tonalli-connector";
-import { MockTonalliWalletConnector } from "./wallet-adapter";
+import {
+  MockTonalliWalletConnector,
+  type TonalliWalletStatus,
+} from "./wallet-adapter";
+
+type DisplayUriListener = (uri: string) => void;
+
+function createProvider(
+  overrides: Partial<WalletConnectProviderLike> = {},
+): WalletConnectProviderLike & { emitDisplayUri: (uri: string) => void } {
+  const displayUriListeners = new Set<DisplayUriListener>();
+
+  return {
+    async connect() {
+      return {};
+    },
+    on(_event, listener) {
+      displayUriListeners.add(listener);
+    },
+    off(_event, listener) {
+      displayUriListeners.delete(listener);
+    },
+    async request<T = unknown>() {
+      return "wallet-returned-signature" as T;
+    },
+    ...overrides,
+    emitDisplayUri(uri: string) {
+      for (const listener of displayUriListeners) {
+        listener(uri);
+      }
+    },
+  };
+}
 
 describe("WalletConnectTonalliConnector", () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     delete process.env.NEXT_PUBLIC_TONALLI_WALLET_CONNECTOR;
     delete process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID;
@@ -29,16 +63,17 @@ describe("WalletConnectTonalliConnector", () => {
     vi.stubGlobal("window", { location: { origin: "http://localhost:3000" } });
     const connectCalls: ConnectParams[] = [];
     const requestCalls: Array<{ args: RequestArguments; chain?: string }> = [];
-    const provider: WalletConnectProviderLike = {
+    const provider = createProvider({
       async connect(opts) {
         connectCalls.push(opts);
+        provider.emitDisplayUri("wc:test-pairing-uri");
         return {};
       },
       async request<T = unknown>(args: RequestArguments, chain?: string) {
         requestCalls.push({ args, chain });
         return "wallet-returned-signature" as T;
       },
-    };
+    });
     const connector = new WalletConnectTonalliConnector({
       projectId: "project-id",
       providerFactory: async () => provider,
@@ -86,14 +121,15 @@ describe("WalletConnectTonalliConnector", () => {
       },
     });
     const debugUpdates: WalletConnectRpcDebug[] = [];
-    const provider: WalletConnectProviderLike = {
+    const provider = createProvider({
       async connect() {
+        provider.emitDisplayUri("wc:error-test-pairing-uri");
         return {};
       },
       async request() {
         throw providerError;
       },
-    };
+    });
     const connector = new WalletConnectTonalliConnector({
       projectId: "project-id",
       providerFactory: async () => provider,
@@ -134,6 +170,74 @@ describe("WalletConnectTonalliConnector", () => {
     expect(debugUpdates.at(-1)?.lastRpcError?.serialized).toContain(
       '"code": 4001',
     );
+  });
+
+  it("exposes display_uri and waiting_for_pairing before session approval", async () => {
+    vi.stubGlobal("window", { location: { origin: "http://localhost:3000" } });
+    const pairingUris: string[] = [];
+    const statuses: TonalliWalletStatus[] = [];
+    let approveSession: (() => void) | undefined;
+    const provider = createProvider({
+      connect() {
+        provider.emitDisplayUri(
+          "wc:1234567890@2?relay-protocol=irn&symKey=secret",
+        );
+        return new Promise((resolve) => {
+          approveSession = () => resolve({});
+        });
+      },
+    });
+    const connector = new WalletConnectTonalliConnector({
+      projectId: "project-id",
+      providerFactory: async () => provider,
+      onPairingUri: (uri) => pairingUris.push(uri),
+      onStatusChange: (status) => statuses.push(status),
+    });
+
+    const connection = connector.connect();
+    await vi.waitFor(() => {
+      expect(pairingUris).toHaveLength(1);
+    });
+
+    expect(connector.getPairingUri()).toBe(pairingUris[0]);
+    expect(statuses).toEqual(["connecting", "waiting_for_pairing"]);
+
+    approveSession?.();
+    await expect(connection).resolves.toBeUndefined();
+    expect(statuses.at(-1)).toBe("connected");
+  });
+
+  it("rejects when display_uri is not emitted before the pairing timeout", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("window", { location: { origin: "http://localhost:3000" } });
+    const statuses: TonalliWalletStatus[] = [];
+    const provider = createProvider({
+      connect() {
+        return new Promise(() => undefined);
+      },
+    });
+    const connector = new WalletConnectTonalliConnector({
+      projectId: "project-id",
+      providerFactory: async () => provider,
+      pairingUriTimeoutMs: 15_000,
+      onStatusChange: (status) => statuses.push(status),
+    });
+
+    const connection = connector.connect();
+    const rejection = expect(connection).rejects.toThrow(
+      "WalletConnect pairing URI was not emitted. Check connector configuration.",
+    );
+    await vi.advanceTimersByTimeAsync(15_000);
+
+    await rejection;
+    expect(statuses).toEqual(["connecting", "error"]);
+    vi.useRealTimers();
+  });
+
+  it("previews pairing URIs without exposing the full value", () => {
+    expect(previewPairingUri(null)).toBeNull();
+    expect(previewPairingUri("wc:short")).toBe("wc:short");
+    expect(previewPairingUri("wc:1234567890", 6)).toBe("wc:123...");
   });
 
   it("creates the mock connector by default", () => {

@@ -1,3 +1,16 @@
+export type TonalliWalletStatus =
+  | "disconnected"
+  | "connecting"
+  | "waiting_for_pairing"
+  | "connected"
+  | "signing"
+  | "error";
+
+export interface TonalliWalletConnectorEvents {
+  onPairingUri?: (uri: string) => void;
+  onStatusChange?: (status: TonalliWalletStatus) => void;
+}
+
 export interface TonalliWalletConnector {
   connect(): Promise<void>;
   signMessage(input: { address: string; message: string }): Promise<string>;
