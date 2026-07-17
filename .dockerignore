@@ -1,0 +1,12 @@
+.git
+.next
+apps/web/.next
+node_modules
+**/node_modules
+dist
+build
+*.log
+*.tsbuildinfo
+.env
+.env.local
+apps/web/.env.staging

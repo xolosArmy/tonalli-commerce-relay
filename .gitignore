@@ -5,6 +5,7 @@ dist
 build
 .env
 .env.local
+apps/web/.env.staging
 .DS_Store
 *.log
 *.tsbuildinfo
