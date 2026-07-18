@@ -111,6 +111,85 @@ describe("WalletConnectTonalliConnector", () => {
     ]);
   });
 
+  it("returns the signature field from WalletConnect object responses", async () => {
+    vi.stubGlobal("window", { location: { origin: "http://localhost:3000" } });
+    const provider = createProvider({
+      async connect() {
+        provider.emitDisplayUri("wc:object-signature-pairing-uri");
+        return {};
+      },
+      async request<T = unknown>() {
+        return {
+          signature: "signed-message",
+          publicKey: "public-key",
+          address: "ecash:qbuyer",
+        } as T;
+      },
+    });
+    const connector = new WalletConnectTonalliConnector({
+      projectId: "project-id",
+      providerFactory: async () => provider,
+    });
+
+    await expect(
+      connector.signMessage({
+        address: "ecash:qbuyer",
+        message: "message",
+      }),
+    ).resolves.toBe("signed-message");
+  });
+
+  it("rejects an empty WalletConnect signature response", async () => {
+    vi.stubGlobal("window", { location: { origin: "http://localhost:3000" } });
+    const provider = createProvider({
+      async connect() {
+        provider.emitDisplayUri("wc:empty-signature-pairing-uri");
+        return {};
+      },
+      async request<T = unknown>() {
+        return "" as T;
+      },
+    });
+    const connector = new WalletConnectTonalliConnector({
+      projectId: "project-id",
+      providerFactory: async () => provider,
+    });
+
+    await expect(
+      connector.signMessage({
+        address: "ecash:qbuyer",
+        message: "message",
+      }),
+    ).rejects.toThrow("WalletConnect returned an invalid signature response");
+  });
+
+  it("rejects WalletConnect object responses without a signature", async () => {
+    vi.stubGlobal("window", { location: { origin: "http://localhost:3000" } });
+    const provider = createProvider({
+      async connect() {
+        provider.emitDisplayUri("wc:missing-signature-pairing-uri");
+        return {};
+      },
+      async request<T = unknown>() {
+        return {
+          publicKey: "public-key",
+          address: "ecash:qbuyer",
+        } as T;
+      },
+    });
+    const connector = new WalletConnectTonalliConnector({
+      projectId: "project-id",
+      providerFactory: async () => provider,
+    });
+
+    await expect(
+      connector.signMessage({
+        address: "ecash:qbuyer",
+        message: "message",
+      }),
+    ).rejects.toThrow("WalletConnect returned an invalid signature response");
+  });
+
   it("preserves JSON-RPC provider error code, message, and data", async () => {
     vi.stubGlobal("window", { location: { origin: "http://localhost:3000" } });
     const providerError = Object.assign(new Error("Wallet declined signing"), {

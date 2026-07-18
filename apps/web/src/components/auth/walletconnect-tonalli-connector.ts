@@ -196,9 +196,11 @@ export class WalletConnectTonalliConnector implements TonalliWalletConnector {
       throw new WalletConnectSigningError(details, { cause: caught });
     }
 
-    if (typeof result !== "string" || result.length === 0) {
+    const signature = parseWalletConnectSignature(result);
+
+    if (signature === null) {
       const details = describeWalletConnectError(
-        new Error("WalletConnect returned an empty signature"),
+        new Error("WalletConnect returned an invalid signature response"),
       );
       this.updateDebug({ ...this.debug, lastRpcError: details });
       this.updateStatus("error");
@@ -206,7 +208,7 @@ export class WalletConnectTonalliConnector implements TonalliWalletConnector {
     }
 
     this.updateStatus("connected");
-    return result;
+    return signature;
   }
 
   private updateStatus(status: TonalliWalletStatus): void {
@@ -381,6 +383,18 @@ function isSensitiveKey(key: string): boolean {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
+}
+
+function parseWalletConnectSignature(result: unknown): string | null {
+  if (typeof result === "string") {
+    return result.length > 0 ? result : null;
+  }
+
+  if (isRecord(result) && typeof result.signature === "string") {
+    return result.signature.length > 0 ? result.signature : null;
+  }
+
+  return null;
 }
 
 async function defaultProviderFactory(
