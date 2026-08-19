@@ -7,6 +7,7 @@ import type {
 import { NextResponse } from "next/server";
 
 import {
+  assertSameAddress,
   assertSameUser,
   forbiddenResponse,
   getAuthorizedArbitratorUserIds,
@@ -101,9 +102,10 @@ export async function POST(request: Request) {
   const orderRequest = validation.request;
 
   if (authRequired && sessionUser !== null) {
-    const sessionUserId = getSessionUserId(sessionUser);
-
-    if (orderRequest.buyerUserId !== sessionUserId) {
+    if (
+      !assertSameUser(sessionUser, orderRequest.buyerUserId) ||
+      !assertSameAddress(sessionUser, orderRequest.buyerAddress)
+    ) {
       return forbiddenResponse();
     }
   }

@@ -20,6 +20,8 @@ describe("commerce routes with TonalliAuth required", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     delete process.env.TONALLI_AUTH_SESSION_SECRET;
+    delete process.env.TONALLI_AUTH_STORE;
+    delete process.env.TONALLI_USER_STORE;
     delete process.env.TONALLI_REQUIRE_AUTH;
     delete process.env.TONALLI_ARBITRATOR_USER_IDS;
     delete process.env.TONALLI_MODERATOR_USER_IDS;
@@ -47,6 +49,23 @@ describe("commerce routes with TonalliAuth required", () => {
     );
 
     expect(response.status).toBe(201);
+  });
+
+  it("rejects an order whose buyer address differs from the Tonalli session", async () => {
+    enableRequiredAuth();
+
+    const response = await createOrder(
+      await authenticatedJsonRequest(
+        "http://localhost:3000/api/orders",
+        {
+          ...createOrderBody(buyerUserId),
+          buyerAddress: otherUserId,
+        },
+        buyerUserId,
+      ),
+    );
+
+    expect(response.status).toBe(403);
   });
 
   it("rejects funding an order owned by another buyer", async () => {
@@ -84,6 +103,32 @@ describe("commerce routes with TonalliAuth required", () => {
           currentDailyVolumeFiatMxn: 0,
         },
         otherUserId,
+      ),
+      routeContext(order.id),
+    );
+
+    expect(response.status).toBe(403);
+  });
+
+  it("rejects accepting with an address that differs from the Tonalli session", async () => {
+    enableRequiredAuth();
+    const order = await createStoredOrder("FUNDED", buyerUserId);
+
+    const response = await acceptOrder(
+      await authenticatedJsonRequest(
+        `http://localhost:3000/api/orders/${order.id}/accept`,
+        {
+          intermediary: {
+            userId: intermediaryUserId,
+            address: otherUserId,
+          },
+          reputationProfile: reputationProfile(
+            intermediaryUserId,
+            otherUserId,
+          ),
+          currentDailyVolumeFiatMxn: 0,
+        },
+        intermediaryUserId,
       ),
       routeContext(order.id),
     );
@@ -283,10 +328,10 @@ function quote(): CommerceQuote {
   };
 }
 
-function reputationProfile(userId: string) {
+function reputationProfile(userId: string, address = userId) {
   return {
     userId,
-    address: userId,
+    address,
     level: "trusted_intermediary",
     score: 100,
     completedOrders: 0,

@@ -3,6 +3,7 @@ import type { EscrowParticipant, EscrowParticipants } from "@xolosarmy/escrow-co
 import { NextResponse } from "next/server";
 
 import {
+  assertSameAddress,
   assertSameUser,
   forbiddenResponse,
   getAuthorizedArbitratorUserIds,
@@ -134,7 +135,8 @@ export async function POST(request: Request, context: OrderReleaseRouteContext) 
     if (
       !assertSameUser(sessionUser, order.buyerUserId) ||
       !assertSameUser(sessionUser, releaseRequest.buyerUserId) ||
-      !assertSameUser(sessionUser, releaseRequest.buyer.userId)
+      !assertSameUser(sessionUser, releaseRequest.buyer.userId) ||
+      !assertSameAddress(sessionUser, releaseRequest.buyer.address)
     ) {
       return forbiddenResponse();
     }

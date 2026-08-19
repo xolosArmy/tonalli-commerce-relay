@@ -1,14 +1,29 @@
 import { NextResponse } from "next/server";
 
 import {
+  resolveAuthenticatedCommerceUser,
+  type AuthenticatedCommerceUser,
+} from "./commerce-user";
+import {
   getAuthenticatedTonalliUser,
   type AuthenticatedTonalliUser,
 } from "./session";
 
+type CommerceUserResolver = (
+  sessionUser: AuthenticatedTonalliUser,
+) => Promise<AuthenticatedCommerceUser | null>;
+
 export async function requireTonalliUser(
   request: Request,
-): Promise<AuthenticatedTonalliUser | null> {
-  return getAuthenticatedTonalliUser(request);
+  resolveUser: CommerceUserResolver = resolveAuthenticatedCommerceUser,
+): Promise<AuthenticatedCommerceUser | null> {
+  const sessionUser = await getAuthenticatedTonalliUser(request);
+
+  if (sessionUser === null) {
+    return null;
+  }
+
+  return resolveUser(sessionUser);
 }
 
 export function unauthorizedResponse(): NextResponse {
@@ -20,16 +35,23 @@ export function forbiddenResponse(): NextResponse {
 }
 
 export function assertSameUser(
-  sessionUser: AuthenticatedTonalliUser,
+  sessionUser: AuthenticatedCommerceUser,
   expectedUserId: string,
 ): boolean {
   return getSessionUserId(sessionUser) === expectedUserId;
 }
 
+export function assertSameAddress(
+  sessionUser: AuthenticatedCommerceUser,
+  expectedAddress: string,
+): boolean {
+  return sessionUser.address === expectedAddress;
+}
+
 export function getSessionUserId(
-  sessionUser: AuthenticatedTonalliUser,
+  sessionUser: AuthenticatedCommerceUser,
 ): string {
-  return sessionUser.address;
+  return sessionUser.userId;
 }
 
 export function isProductionAuthRequired(): boolean {

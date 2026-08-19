@@ -4,6 +4,9 @@
 
 - `DATABASE_URL`: PostgreSQL URL for Prisma stores.
 - `TONALLI_AUTH_STORE`: `memory` or `prisma`.
+- `TONALLI_USER_STORE`: optional `memory` or `prisma`; defaults to
+  `TONALLI_AUTH_STORE`. Use `prisma` when commercial identities use internal
+  `User.id` values.
 - `TONALLI_AUTH_DEV_BYPASS`: development-only bypass for `dev-valid-signature`.
 - `TONALLI_REQUIRE_AUTH`: set `true` to require TonalliAuth sessions.
 - `TONALLI_AUTH_SESSION_SECRET`: required in production for session cookies.

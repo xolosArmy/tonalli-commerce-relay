@@ -3,6 +3,7 @@ import { canUserAcceptOrder } from "@xolosarmy/reputation";
 import { NextResponse } from "next/server";
 
 import {
+  assertSameAddress,
   assertSameUser,
   forbiddenResponse,
   getAuthorizedArbitratorUserIds,
@@ -115,7 +116,10 @@ export async function POST(request: Request, context: OrderAcceptRouteContext) {
   const acceptRequest = validation.request;
 
   if (authRequired && sessionUser !== null) {
-    if (!assertSameUser(sessionUser, acceptRequest.intermediary.userId)) {
+    if (
+      !assertSameUser(sessionUser, acceptRequest.intermediary.userId) ||
+      !assertSameAddress(sessionUser, acceptRequest.intermediary.address)
+    ) {
       return forbiddenResponse();
     }
   }
