@@ -145,6 +145,17 @@ non-empty base64 signature string.
 `GET /api/healthz` returns service status and a database status of `ok`,
 `skipped`, or `error`. It does not expose credentials or database error details.
 
+## Real-auth staging commerce smoke
+
+Use `docs/STAGING_REAL_AUTH_SMOKE.md` and
+`scripts/staging-real-auth-happy-path.sh` after authenticating distinct buyer and
+intermediary identities with the real wallet. The script resolves internal user
+IDs through `GET /api/auth/session`; it must not query PostgreSQL or use
+`docker exec` to copy UUIDs into requests. Commercial authorization resolves
+the authenticated address to `User.id` server-side and also requires the
+acting participant address in compatibility request bodies to match the
+TonalliAuth session.
+
 ## Current audit findings
 
 `pnpm audit` currently reports:
